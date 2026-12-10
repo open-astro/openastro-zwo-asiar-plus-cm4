@@ -102,31 +102,51 @@ function Find-XzTool {
 }
 
 function Get-OpenAstroImage {
-    # Returns the path to a ready-to-write .img (decompressed).
+    # Returns the path to a ready-to-write image. A cached image is reused only
+    # while it is the latest release: the tag it came from is kept next to it
+    # in <image>.release, and a newer release on GitHub replaces it. Offline,
+    # the cached image is used as is.
     $img = Join-Path $ImagesDir 'openastro-zwo-asiair-plus-cm4.img'
-    if (Test-Path $img) { Log "Using local image: $img"; return $img }
-
     $xz = Join-Path $ImagesDir $ImageName
-    if (-not (Test-Path $xz)) {
+    $releaseFile = "$xz.release"
+    $have = ''
+    if (Test-Path $releaseFile) { $have = (Get-Content $releaseFile -TotalCount 1).Trim() }
+    $rel = $null
+    try { $rel = Invoke-RestMethod $ReleaseApi -TimeoutSec 15 } catch { $rel = $null }
+    $latest = ''
+    if ($rel) { $latest = [string]$rel.tag_name }
+
+    $local = $null
+    if (Test-Path $img) { $local = $img } elseif (Test-Path $xz) { $local = $xz }
+    if ($local) {
+        if (-not $latest) { Log "Could not reach GitHub - using local image: $local"; return $local }
+        if ($have -eq $latest) { Log "Using local image: $local ($have, the latest release)"; return $local }
+        $was = if ($have) { $have } else { 'from an older release' }
+        Write-Host ''
+        Log "Local image is $was; the latest release is $latest - downloading it..."
+        Remove-Item -Force -ErrorAction SilentlyContinue $img, $xz, $releaseFile
+    } else {
         Write-Host ''
         Log 'OpenAstro image not found locally - fetching the latest release...'
-        $rel = Invoke-RestMethod $ReleaseApi
-        $asset = $rel.assets | Where-Object name -eq $ImageName | Select-Object -First 1
-        if (-not $asset) { Fail "could not find $ImageName in the latest GitHub release." }
-        New-Item -ItemType Directory -Force $ImagesDir | Out-Null
-        Log "Downloading $($asset.browser_download_url) (~550 MB)..."
-        Save-Url $asset.browser_download_url "$xz.part" 'Downloading OpenAstro image'
-        $shaAsset = $rel.assets | Where-Object name -eq "$ImageName.sha256" | Select-Object -First 1
-        if ($shaAsset) {
-            Save-Url $shaAsset.browser_download_url "$xz.sha256" 'Downloading checksum'
-            Log 'Verifying checksum...'
-            $want = ((Get-Content "$xz.sha256") -split '\s+')[0].ToLower()
-            $got  = (Get-FileHash -Algorithm SHA256 "$xz.part").Hash.ToLower()
-            if ($want -ne $got) { Fail "checksum mismatch on downloaded image - delete $xz.part and retry." }
-            Log 'Checksum OK.'
-        }
-        Move-Item "$xz.part" $xz
     }
+    if (-not $rel) { Fail "could not reach the GitHub releases API ($ReleaseApi)." }
+    $asset = $rel.assets | Where-Object name -eq $ImageName | Select-Object -First 1
+    if (-not $asset) { Fail "could not find $ImageName in the latest GitHub release." }
+    New-Item -ItemType Directory -Force $ImagesDir | Out-Null
+    Log "Downloading $($asset.browser_download_url) (~550 MB)..."
+    Save-Url $asset.browser_download_url "$xz.part" 'Downloading OpenAstro image'
+    $shaAsset = $rel.assets | Where-Object name -eq "$ImageName.sha256" | Select-Object -First 1
+    if ($shaAsset) {
+        Save-Url $shaAsset.browser_download_url "$xz.sha256" 'Downloading checksum'
+        Log 'Verifying checksum...'
+        $want = ((Get-Content "$xz.sha256") -split '\s+')[0].ToLower()
+        $got  = (Get-FileHash -Algorithm SHA256 "$xz.part").Hash.ToLower()
+        if ($want -ne $got) { Fail "checksum mismatch on downloaded image - delete $xz.part and retry." }
+        Log 'Checksum OK.'
+    }
+    Move-Item -Force "$xz.part" $xz
+    Set-Content -Path $releaseFile -Value $latest
+    Log "Image saved to $xz ($latest)"
 
     # No extraction: Invoke-Write decompresses the .xz on the fly.
     return $xz

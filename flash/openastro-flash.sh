@@ -80,15 +80,37 @@ ensure_rpiboot() {
 # OpenAstro image (downloaded automatically if missing)
 # ------------------------------------------------------------
 fetch_openastro_image() {
+    # The cached image is reused only while it is the latest release: the
+    # tag it came from is kept next to it in $IMAGE.release, and a newer
+    # release on GitHub replaces it. Offline, the cached image is used as is.
     IMAGE="$IMAGESDIR/$IMAGE_NAME"
-    [ -f "$IMAGE" ] && { log "Using local image: $IMAGE"; return 0; }
-    need curl "install curl"
-    echo
-    log "OpenAstro image not found locally - fetching the latest release..."
+    local release_file="$IMAGE.release" have="" json="" latest=""
+    [ -f "$release_file" ] && have="$(head -n1 "$release_file")"
+    if command -v curl >/dev/null 2>&1; then
+        json="$(curl -fsSL --connect-timeout 10 "$RELEASE_API" 2>/dev/null || true)"
+        latest="$(printf '%s' "$json" | grep -o '"tag_name": *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/' || true)"
+    fi
+    if [ -f "$IMAGE" ]; then
+        if [ -z "$latest" ]; then
+            log "Could not reach GitHub - using local image: $IMAGE${have:+ ($have)}"
+            return 0
+        fi
+        if [ "$have" = "$latest" ]; then
+            log "Using local image: $IMAGE ($have, the latest release)"
+            return 0
+        fi
+        echo
+        log "Local image is ${have:-from an older release}; the latest release is $latest - downloading it..."
+    else
+        need curl "install curl"
+        echo
+        log "OpenAstro image not found locally - fetching the latest release${latest:+ ($latest)}..."
+    fi
+    [ -n "$json" ] || die "could not reach the GitHub releases API ($RELEASE_API)."
     local url sha_url
-    url="$(curl -fsSL "$RELEASE_API" | grep -o "https://[^\"]*/$IMAGE_NAME" | head -1)"
+    url="$(printf '%s' "$json" | grep -o "https://[^\"]*/$IMAGE_NAME" | head -1)"
     [ -n "$url" ] || die "could not find $IMAGE_NAME in the latest GitHub release."
-    sha_url="$(curl -fsSL "$RELEASE_API" | grep -o "https://[^\"]*/$IMAGE_NAME.sha256" | head -1)"
+    sha_url="$(printf '%s' "$json" | grep -o "https://[^\"]*/$IMAGE_NAME.sha256" | head -1)"
     mkdir -p "$IMAGESDIR"
     log "Downloading $url (~550 MB)..."
     curl -fL --progress-bar -o "$IMAGE.part" "$url"
@@ -103,7 +125,8 @@ fetch_openastro_image() {
         log "Checksum OK."
     fi
     mv "$IMAGE.part" "$IMAGE"
-    log "Image saved to $IMAGE"
+    printf '%s\n' "$latest" > "$release_file"
+    log "Image saved to $IMAGE ($latest)"
 }
 
 # ------------------------------------------------------------
